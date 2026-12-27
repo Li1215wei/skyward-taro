@@ -1,0 +1,332 @@
+# Skyward 设备配置：OnePlus ACE Pro (PGP110 / taro / SM8475)
+#
+# 每个取值都来自本机实测、日志推断与源码考证（2026 年 11-12 月）。
+# 每个字段均有本机实测或原厂配置依据；未确认的值保持最保守取值。
+#
+# 参考实现：Evo-creative/Skyward_OnePlus_8T_kebab_Unofficial（8T/kebab，SM8250）
+# 该移植的 recovery 分区同为 104857600 字节，结构最接近。
+
+[device]
+codename      = "taro"
+brand         = "OnePlus"
+model         = "OnePlus ACE Pro"          # PGP110，等同 OnePlus 10T
+ab            = true                        # 实测 slot_suffix=_a
+partition_size = 104857600                  # 实测 recovery_a/b = 104,857,600 B
+os_version_prop = "ro.build.version.release"
+soc = { hans = "骁龙8+ Gen 1", hant = "驍龍8+ Gen 1", en = "Snapdragon 8+ Gen 1" }
+
+[display]
+width         = 1080                        # 实测 wm size
+height        = 2412                        # 实测 wm size（注意：不是 2640）
+density       = 480                         # 实测 ro.sf.lcd_density
+corner_radius = 0                           # recovery 界面不裁圆角，取 0
+status_bar_inset = 20.0                     # 状态栏左右边距：对照 ColorOS 1080 宽，左时钟墨迹 x=63、右图标右缘 x=1020（3 px/dp → 20dp）
+
+# 本机内核模块是动态加载的（kebab 是内建），这是与 kebab 最大的不同。
+# 实测 /vendor_dlkm/lib/modules 与 /vendor/lib/modules 同时存在。
+[modules]
+sources = ["vendor_dlkm", "vendor"]
+# 模块策略（2026-11-29 v4 首测黑屏后修订；v4 假设「内核早期加载」是错的）：
+#   - 实测 /proc/modules：msm_drm(4227072B) 是模块不是内建，qcom_hv_haptics
+#     同为模块（qpnp-pbs+haptic_feedback 依赖，均在 vendor_dlkm）。
+#     v4 没列 msm_drm → recovery 里无人 insmod → 无 /dev/dri/card0 → 黑屏。
+#   - msm_drm 放首位：其 33 个依赖闭包全在 vendor_dlkm（自洽），
+#     触摸的 panel_event_notifier 依赖显示链路，故先于触摸加载。
+#   - 触摸 = synaptics_tcm2（S3910 触摸 IC 的 TCM 驱动）。依赖闭包 =
+#     oplus_bsp_fw_update + oplus_bsp_tp_custom + oplus_bsp_tp_notify
+#     + panel_event_notifier + olc；keys.rs 会再 insmod 一次（EEXIST 跳过）。
+#   - 振动 = qcom-hv-haptics（官方 23 机型不列是因为小米内核内建，本机是模块）。
+#   - simcardnum/buildvariant/smem/oplusboot/oplus_project/device_info
+#     是内核内建（/proc/modules 标 [permanent]），无需 insmod。
+#   - 节点无需自建：保留的 stock init 常驻 ueventd 会在 insmod 后按内核
+#     uevent 自动 mknod /dev/dri/card0 与 input 节点（fox rec 同机制可用）。
+load = ["msm_drm", "synaptics_tcm2", "qcom-hv-haptics"]
+
+# 实测：/dev/block/by-name/modem_a 存在，正常系统挂载于 /vendor/firmware_mnt（vfat, ro）
+[firmware]
+partition = "modem"
+# 拉起 ADSP，OPPO 充电驱动才注册 gauge，否则 /sys/class/power_supply/battery 不出现。
+remoteprocs = ["adsp"]
+
+# 实测：/dev/block/by-name/persist 挂载于 /mnt/vendor/persist（ext4）
+[partitions]
+mounted = ["persist"]
+
+# 实测：/sys/class/qcom-haptics/ 存在（lra_frequency_hz 实测 172），
+# 且 /sys/class/leds/vibrator 不存在 —— qcom-hv-haptics 后端，上游 0.5.1
+# 原生支持（23 款官方机型同款），无需新写后端。
+# 强度取官方多数派（18/23 机型 0.25→0.75）；click=0 同 ishtar 系 3 款。
+[haptics]
+click = 0
+resonance = "/sys/class/qcom-haptics/lra_frequency_hz"
+strength = { lightest = 0.25, strongest = 0.75 }
+
+# kebab §8.3.3 EDL 配套设置：面板息屏恢复未实测，三项全 false
+# （屏幕常亮、永不 suspend、rested 后不 turn_off）。
+[power]
+blank = false
+suspend = false
+rest = false
+
+# 实测 /metadata = 16,777,216 B，metadata_encryption 已启用（aes-256-xts:wrappedkey_v0）
+# 实测 /misc = 1,048,576 B
+[wipe]
+logs = []                                   # v0.1.0 不在清除数据时清理原厂日志分区
+
+# 实测 modemst1 / modemst2 / fsg / fsc / persist 均存在
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = []                           # 不额外跳过 data 下的目录
+
+# ---- WiFi（v8 新增；依据 kebab §8.1 与本机实测） ----
+#
+# 本机实测（2026-11-29）：芯片 qca6490（/proc/device-tree/soc/qcom,cnss-qca6490），
+# 驱动 qca_cld3_qca6490.ko 在 /vendor/lib/modules 与 /vendor_dlkm/lib/modules 各一份，
+# 27012488B；当前 /proc/modules 里模块名是 qca6490。
+#
+# 与 kebab 的差异：kebab 的驱动是内建（modules=[]），本机必须显式加载。
+# kebab §8.1 列出的三个必需用户态组件本机都存在：
+#   /vendor/bin/qrtr-ns          QMI 名称服务，缺则固件停在 MHI MISSION_MODE
+#   /vendor/bin/cnss-daemon      校准数据/MAC 的 QMI 服务端，缺则无 FW_READY
+#   /vendor/bin/vndservicemanager  vendor binder 域，supplicant 注册 AIDL 必需
+# 上游 0.5.1 已有 servicemanager 自实现（secure.rs DIRECTORY_SERVICE），
+# kebab 当年卡住的 supplicant AIDL 注册在上游已解决，只差 vndbinder 节点。
+#
+# 固件：/vendor/firmware_mnt/image/qca6490/ 有 198 个文件（amss.bin/m3.bin/regdb.bin
+# + 约 180 个 bdwlan.eXX）。athwlan.bin / bdwlan.bin / otp.bin / utf.bin / epping.bin /
+# wlan_mac.bin 本机**不存在**，由 loader 从 amss/bdwlan 拼出，故 place() 的前两条
+# （厂商 ini 与 persist MAC）标 optional，缺失不算致命。
+# ueventd 的 firmware_directories 已含 /vendor/firmware_mnt/image/，
+# 驱动请求的 qca6490/*.bin 可在原位置解析。
+[wlan]
+modules     = ["qca_cld3_qca6490"]
+# v18 实测更正：ColorOS 自己从不写 /dev/wlan —— /vendor/etc/init、/odm/etc/init、
+# /system/etc/init 里 grep "/dev/wlan" 结果为空。kebab 那条写 "ON" 是 8T 的假设，
+# 本机驱动是 cnss2（/sys/kernel/cnss -> ...qcom,cnss-qca6490），不是 icnss，
+# /dev/wlan 背后是 qcwlanstate(469)，写 3 字节被内核拒以 EINVAL(os error 22)。
+# 本机原厂的开法是：/sys/kernel/cnss/fs_ready（init.wlan.target.rc:101 在
+# post-fs-data 写 1，注释即 "Enable WLAN cold boot calibration"）。只留这一条。
+writes      = [
+  { path = "/sys/kernel/cnss/fs_ready", value = "1" },
+]
+# v20：配置文件实测存在（2,017 B），去掉 optional —— 它不在时把芯片启起来
+# 也是白启，不如让 bring_up 直接报出「读不到这个文件」。
+#
+# wlan_mac.bin 的 optional 必须留着，报告 P2 这一条与本机实测不符：
+# /vendor/firmware/wlan/qca_cld/qca6490/wlan_mac.bin 是个**悬空软链**，
+# 指向 /mnt/vendor/persist/qca6490/wlan_mac.bin，而 /mnt/vendor/persist 下
+# 根本没有 qca6490 目录（实测只有 audio/camera/.../wlan/WCNSS_qcom_cfg.ini）。
+# 活系统的 WiFi 正常，说明这个 MAC 由别的途径来（cnss2 从 secnvm 取）。
+# 去掉 optional 会让 zero-system 下 place() 读到 NotFound 直接 Err，
+# bring_up 整条失败 —— 比缺文件本身更糟。
+firmware    = [
+  # v30：驱动请求的是 wlan/WCNSS_qcom_cfg.ini（v29 kernel.log:8715-8720 四路径全 ENOENT）。
+  # 活系统优先用 persist 里的 11,576 B 配置，无则回退 vendor 的 2,017 B 配置；
+  # place() 最终写到 /etc/firmware/wlan/WCNSS_qcom_cfg.ini。
+  { name = "wlan/WCNSS_qcom_cfg.ini", partition = "persist", path = "wlan/WCNSS_qcom_cfg.ini", fallback = "/vendor/etc/wifi/qca6490/WCNSS_qcom_cfg.ini" },
+  # v29：cnss 请求 qca6490/bdwlan.b0c（v28 kernel.log:8860-8868 四条搜索路径全 ENOENT）。
+  # 活系统 BDF 在 /odm/etc/wifi/qca6490/bdwlan.b0c（59,908 B）；place() 会写到
+  # /etc/firmware/qca6490/bdwlan.b0c，正是 recovery ueventd 首个搜索路径。
+  { name = "qca6490/bdwlan.b0c", path = "/odm/etc/wifi/qca6490/bdwlan.b0c" },
+  { name = "wlan/qca_cld/qca6490/wlan_mac.bin", partition = "persist", path = "qca6490/wlan_mac.bin", optional = true },
+]
+interface   = "wlan0"
+supplicant  = "/vendor/bin/hw/wpa_supplicant"
+# v20：解 rfkill。一加把 WLAN 的软阻断写在 soft 上，且 soft 与 state 极性相反
+# （写 state=0 无效、还会让接口报 "Operation not possible due to RF-kill"）。
+# 本机实测 /sys/class/rfkill/rfkill1（phy0, type=wlan）当前 soft=0 state=1，
+# 即未阻断 —— 所以这一项在本机多半是空操作，但成本极低，留着无害。
+# 只写 type=wlan 的开关；rfkill0 是 bt_power（soft=1 阻断），不去动它。
+unblock     = true
+# 顺序即搜索顺序，逐条实测（crates/skyward-install 的九程序符号闭环）：
+#   ① /system/lib64/openssl —— 旧版 openssl，由 --openssl 以真实文件打进镜像
+#      （不再是指向 stock ramdisk 的软链：LineageOS 23 基底自带的是新版
+#      openssl，软链过去同样缺 CBS_init / sk_dup，v12 的做法在该基底上失效）。
+#      wpa_supplicant 用 CBS_init / sk_dup，活系统与 LOS 基底的新版都已删除这
+#      两个符号，只有旧版有，故必须排在所有库目录之前。只影响 supplicant
+#      （cfg.libraries 仅此一处使用），不影响密钥链的 keymint。
+#   ②④⑤ 厂商自己的库，Android 给 vendor 程序的原生顺序。
+#   ③⑥⑦ 活系统。注意 system_ext 的挂载点是 /mnt/system_ext，不是
+#      /mnt/system/system_ext（此前那一条是无效路径）。
+#   ⑧ ramdisk 自身最后：它带着 libc++ / libbinder 的旧副本，排在活系统前面会让
+#      qseecomd 缺 __libcpp_verbose_abort、wpa_supplicant 缺 createAccessor 等
+#      24 个符号（v11 真机失败的根因）。
+#
+# v20：⑧ 的位置改了 —— ramdisk 的 /system/lib64 从末位提到 ②，紧跟 openssl。
+#   理由与上面第 ⑧ 条旧注释相反，且已在闭包上实测：ramdisk 的 libc++ 在
+#   v20 已被替换成活系统那份（--library 同名替换），旧注释说的
+#   __libcpp_verbose_abort / createAccessor 缺符号不再成立（两份 libc++
+#   都导出 __libcpp_verbose_abort，createAccessor 不在 libc++ 里）。
+#   而排在活系统后面会让 supplicant 拿到活系统的 libbinder（SYST），
+#   与 recovery 的 service directory（RECO）不匹配 —— 这正是 D1。
+#   openssl 仍必须第一：CBS_init / sk_dup 只有旧版 openssl 有。
+# v21：主 servicemanager 换成已装系统 A17 的那份（SYST 标记）；wpa_supplicant
+#   注册到主 servicemanager（活系统实测打开 /dev/binder），因此它也必须先拿
+#   A17 的 libbinder/libbinder_ndk，不能再用 ramdisk 的 A16 RECO 副本。
+libraries   = [
+  "/system/lib64/openssl",
+  "/skyward/hidl/a37/lib",
+  "/system/lib64",
+  "/vendor/lib64",
+  "/vendor/lib64/hw",
+  "/mnt/system/system/lib64/bootstrap",
+  "/mnt/system/system/lib64",
+  "/mnt/system_ext/lib64",
+]
+service     = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe       = "http://connectivitycheck.gstatic.com/generate_204"
+
+# 三条用户态服务，逐字取 kebab devices/kebab.toml:78-92（该移植已在 8T 实机验证）。
+# 不设 ready_property / ready_service / ready_hardware_service，
+# 按 skyward-config/src/lib.rs:563 与 services.rs:381 的语义，它们不会阻塞启动（C1）。
+[[service]]
+path  = "/vendor/bin/vndservicemanager"
+args  = ["/dev/vndbinder"]
+user  = "system"
+groups = ["system", "readproc"]
+# v20：顺序与上游一致 —— recovery 自己的 /system/lib64 排第一。
+# recovery 的 libbinder 带 RECO 标记、活系统带 SYST（实测 205 次被
+# service directory 拒收）；这三条显式列表原先把 /system/lib64 放在最后，
+# 于是 vndservicemanager / cnss-daemon 拿到活系统的 libbinder，
+# v18 的 D1 就是这条路径造成的。闭包已验证：改后三条程序全绿。
+libraries = [
+  "/system/lib64",
+  "/vendor/lib64",
+  "/vendor/lib64/hw",
+  "/mnt/system/system/lib64/bootstrap",
+  "/mnt/system/system/lib64",
+  "/mnt/system_ext/lib64",
+]
+
+# 逐字对齐本机 /vendor/etc/init/hw/init.qcom.rc:663-667 的原厂定义：
+#   service vendor.qrtr-ns /vendor/bin/qrtr-ns -f
+#       class core / user vendor_qrtr / group vendor_qrtr / capabilities NET_BIND_SERVICE
+# -f（Run process in foreground，strings /vendor/bin/qrtr-ns 实测）不可省：
+# 不带它 qrtr-ns 自行 daemon 化，监督线程看到的子进程立刻退出，会被无限重启。
+# vendor_qrtr 账号在 /vendor/etc/passwd（uid 2906），ueventd::accounts 会读到。
+[[service]]
+path  = "/vendor/bin/qrtr-ns"
+args  = ["-f"]
+user  = "vendor_qrtr"
+groups = ["vendor_qrtr"]
+capabilities = ["NET_BIND_SERVICE"]
+# v20：顺序与上游一致 —— recovery 自己的 /system/lib64 排第一。
+# recovery 的 libbinder 带 RECO 标记、活系统带 SYST（实测 205 次被
+# service directory 拒收）；这三条显式列表原先把 /system/lib64 放在最后，
+# 于是 vndservicemanager / cnss-daemon 拿到活系统的 libbinder，
+# v18 的 D1 就是这条路径造成的。闭包已验证：改后三条程序全绿。
+libraries = [
+  "/system/lib64",
+  "/vendor/lib64",
+  "/vendor/lib64/hw",
+  "/mnt/system/system/lib64/bootstrap",
+  "/mnt/system/system/lib64",
+  "/mnt/system_ext/lib64",
+]
+
+[[service]]
+path  = "/vendor/bin/cnss-daemon"
+args  = ["-n", "-l"]
+user  = "system"
+groups = ["system", "inet", "net_admin", "wifi"]
+capabilities = ["NET_ADMIN"]
+# v20：顺序与上游一致 —— recovery 自己的 /system/lib64 排第一。
+# recovery 的 libbinder 带 RECO 标记、活系统带 SYST（实测 205 次被
+# service directory 拒收）；这三条显式列表原先把 /system/lib64 放在最后，
+# 于是 vndservicemanager / cnss-daemon 拿到活系统的 libbinder，
+# v18 的 D1 就是这条路径造成的。闭包已验证：改后三条程序全绿。
+libraries = [
+  "/system/lib64",
+  "/vendor/lib64",
+  "/vendor/lib64/hw",
+  "/mnt/system/system/lib64/bootstrap",
+  "/mnt/system/system/lib64",
+  "/mnt/system_ext/lib64",
+]
+
+# 原厂 recovery ramdisk 自带的 AIDL 启动槽位服务
+# （/system/bin/hw/android.hardware.boot-service.qti.recovery，QCOM bootctrl AIDL）。
+# 它的 rc 属于 class early_hal，而 recovery 的 init.rc 只有 class_start default 与 hal
+# （ramdisk /system/etc/init/hw/init.rc:73-74），所以在原厂 recovery 里它也从不启动；
+# 但 ramdisk 的 /system/etc/vintf/manifest/boot-service.qti.xml 已把它声明出去，
+# 于是 service::declared 为真、find 为空，槽位页就报 "is not running"。
+# 这里由 skyward 自己把它拉起来。v21：主 servicemanager 已换成已装系统的 A17
+#   版本（SYST 标记），所以这个 AIDL 槽位服务也要先加载 /skyward/hidl/a37/lib
+#   里的 A17 libbinder_ndk/libbinder，否则会像 v18 的 keymint 一样被拒收。
+# v28：recovery 自带的三个硬件服务（boot/health/fastboot）原本由恢复镜像的
+# 旧 linker 和旧 libbinder 启动，向已装 A17 servicemanager 注册时带着旧 RECO
+# 标记，被拒后反复崩溃。这里让它们像已装系统的程序一样，经 A17 runtime APEX
+# 的 linker64 启动，并把活系统 A17 库排在最前（/mnt/system 是已挂的 system_a，
+# /system_ext 是已挂的 system_ext_a）；/skyward/hidl/a37/lib 仅作 A17 兜底，
+# 最后保留 /system/lib64 提供 recovery 镜像里的旧接口库（health-V4-ndk、
+# fastboot-V1-ndk）——它们的 libbinder_ndk 依赖由前面的 A17 库满足。
+[[service]]
+path  = "/system/bin/hw/android.hardware.boot-service.qti.recovery"
+linker = "/apex/com.android.runtime/bin/linker64"
+ready_service = "android.hardware.boot.IBootControl/default"
+libraries = [
+  "/mnt/system/system/lib64",
+  "/system_ext/lib64",
+  "/apex/com.android.vndk.v32/lib64",
+  "/vendor/lib64/hw",
+  "/vendor/lib64",
+  "/skyward/hidl/a37/lib",
+  "/system/lib64",
+]
+
+# 原厂 health-service 的 rc 属于 class hal，原会在 runtime APEX 挂载和 A17
+# servicemanager 接管前被 init 拉起；打包器会给它的 rc 服务行补 disabled，
+# 由 skyward 在服务目录与 runtime APEX 就绪后启动（见 v28 报告）。
+[[service]]
+path  = "/system/bin/hw/android.hardware.health-service.qti_recovery"
+linker = "/apex/com.android.runtime/bin/linker64"
+ready_service = "android.hardware.health.IHealth/default"
+user  = "system"
+groups = ["system"]
+capabilities = ["WAKE_ALARM", "BLOCK_SUSPEND"]
+libraries = [
+  "/mnt/system/system/lib64",
+  "/system_ext/lib64",
+  "/apex/com.android.vndk.v32/lib64",
+  "/vendor/lib64/hw",
+  "/vendor/lib64",
+  "/skyward/hidl/a37/lib",
+  "/system/lib64",
+]
+
+# 原厂 fastboot-service 的 rc 属于 class hal，同上由打包器补 disabled 后
+# 在 runtime APEX 与 A17 servicemanager 就绪后启动。
+[[service]]
+path  = "/system/bin/hw/android.hardware.fastboot-service.example_recovery"
+linker = "/apex/com.android.runtime/bin/linker64"
+ready_service = "android.hardware.fastboot.IFastboot/default"
+user  = "system"
+groups = ["system"]
+libraries = [
+  "/mnt/system/system/lib64",
+  "/system_ext/lib64",
+  "/apex/com.android.vndk.v32/lib64",
+  "/vendor/lib64/hw",
+  "/vendor/lib64",
+  "/skyward/hidl/a37/lib",
+  "/system/lib64",
+]
+
+# Skyward 的联网自更新在本机不适用（无发布渠道），与 kebab 一致留空。
+# [update]
+
+[stock]
+# 本段字段用于配置校验与记录：构建脚本实际使用仓库内压缩基底
+#   stock/los23-recovery-stock.img.zst（解压后见 recovery SHA）。
+# 本项目不使用原厂 ColorOS recovery 作为基底；package 仅为校验占位，不用于下载。
+version  = "15.0.0.1800"  # 一加_Ace_Pro_15.0.0.1800_全量包.zip（用户确认）
+package  = "https://storage.example.invalid/OnePlus/15.0.0.1800/一加_Ace_Pro_15.0.0.1800_全量包.zip"
+# 仅为通过 config 校验（要求 https + .zip + 含 version）。手工 --stock 时此地址不会被访问。
+# 若要启用 skyward-pack stock 下载，替换为该全量包的真实 HTTPS 地址。
+recovery = "28ea5633b94752b84e4760a06ae5a50d39c7db4ae084f28673bd71c3a1e55cf9"
+                       # 实际打包用的基底是 LineageOS 23 的 recovery（104,857,600 B），
+                       # 不是原厂 ColorOS：ColorOS 的 ramdisk 缺 AIDL 启动槽位服务，
+                       # 且 linker64/libc++.so 都比 LOS 老一代，会把 v14 的问题带回来。
+                       # 仓库内压缩基底：stock/los23-recovery-stock.img.zst（解压后即此 SHA）
+                       # 原厂 ColorOS recovery 的 sha256 记在这里备查：
+                       #   6f928a0b66924d7de090fbdec8d623179e2615f3e8ed82fa04acaa615f5cbab9
